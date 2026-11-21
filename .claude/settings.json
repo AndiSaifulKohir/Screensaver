@@ -1,0 +1,13 @@
+{
+  "plugins": {
+    "superpower": {
+      "enabled": true
+    },
+    "frontend-design": {
+      "enabled": true
+    },
+    "claude-mem": {
+      "enabled": true
+    }
+  }
+}
