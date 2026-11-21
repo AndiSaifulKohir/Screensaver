@@ -19,6 +19,19 @@ A lightweight, burn-in-friendly Windows screensaver (`.scr`) made for QD-OLED / 
 ## Starts automatically
 After `install.ps1`, Windows starts the saver by itself whenever the PC is idle for 5 minutes, every time you turn on the laptop. Nothing needs to run at startup.
 
+## Tray icon
+`install.ps1` also puts a small ring icon in the notification area (the hidden icons behind **^** next to the clock), and it starts each time you sign in. Right-click it for:
+
+- **Settings...**: opens the settings dialog (double-clicking the icon does this too)
+- **Start saver now**: runs the screensaver right away
+- **Screensaver enabled**: a checkmark that turns the Windows screensaver on or off (same as picking QdOledSaver / (None) in Windows)
+- **Start after idle**: 1 / 3 / 5 / 10 / 15 / 30 minutes
+- **Exit tray icon**: hides the icon until the next sign-in. The screensaver keeps working.
+
+To keep the icon always visible, drag it from the hidden area onto the taskbar, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
+To start it by hand: `& "$env:LOCALAPPDATA\QdOledSaver\QdOledSaverTray.exe" /tray`. Only one runs at a time.
+The tray is a copy of the saver named `QdOledSaverTray.exe`, because Windows would force `/S` on a `.scr` started at sign-in.
+
 ## Turn it off
 Pick whichever fits:
 
@@ -27,7 +40,7 @@ Pick whichever fits:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
    ```
-   This unsets the screensaver and deletes `%LOCALAPPDATA%\QdOledSaver\` and the saved settings.
+   This unsets the screensaver, removes the tray icon and its sign-in entry, and deletes `%LOCALAPPDATA%\QdOledSaver\` and the saved settings.
 3. **Change the idle time instead:** `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 10`
 
 ## Effects
@@ -53,8 +66,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 3   # custom idl
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1    # remove it and its settings
 ```
 
-`install.ps1` copies the saver to `%LOCALAPPDATA%\QdOledSaver\` (no admin rights needed) and selects it
-in Windows. You can also pick it later under **Settings → Personalization → Lock screen → Screen saver**.
+`install.ps1` copies the saver to `%LOCALAPPDATA%\QdOledSaver\` (no admin rights needed), selects it
+in Windows, and adds the tray icon (an HKCU `Run` entry named `QdOledSaverTray`). You can also pick it later under **Settings → Personalization → Lock screen → Screen saver**.
 
 ## Try it / change settings
 ```powershell
@@ -79,7 +92,7 @@ Developer helper (renders a PNG without opening a window):
 
 ## Project layout
 ```
-src\QdOledSaver.cs   all source (screensaver, effects, settings dialog)
+src\QdOledSaver.cs   all source (screensaver, effects, settings dialog, tray icon)
 build.ps1            compile to dist\QdOledSaver.scr
 install.ps1          install for the current user
 uninstall.ps1        remove

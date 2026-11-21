@@ -60,6 +60,11 @@ namespace QdOledSaver
                 // Diagnostic: list connected monitors and their hardware IDs.
                 MessageBox.Show(Monitors.DescribeAll(), "QD-OLED Saver - monitors");
             }
+            else if (args.Length > 0 && args[0].ToLowerInvariant() == "/tray")
+            {
+                // Notification-area icon with a quick menu (settings, start now, on/off, idle time).
+                TrayApp.Run();
+            }
             else if (mode == "/s")
             {
                 RunFullscreen();
@@ -135,6 +140,13 @@ namespace QdOledSaver
         }
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplayDevices(string device, uint devNum, ref DISPLAY_DEVICE dd, uint flags);
+
+        public static bool IsConnected(string id)
+        {
+            foreach (Screen sc in Screen.AllScreens)
+                if (HardwareIds(sc).Contains(id)) return true;
+            return false;
+        }
 
         // Hardware IDs (e.g. "DELD1E7") of the physical monitor(s) showing this screen.
         // DeviceID looks like MONITOR\DELD1E7\{4d36e96e-...}\0003.
@@ -1033,7 +1045,7 @@ namespace QdOledSaver
             {
                 Settings c = Collect();
                 c.Save();
-                if (c.Monitor != Settings.AllMonitors && !IsConnected(c.Monitor))
+                if (c.Monitor != Settings.AllMonitors && !Monitors.IsConnected(c.Monitor))
                 {
                     MessageBox.Show(this, Monitors.Label(c.Monitor) + " isn't connected, so the screensaver does nothing.",
                                     "QD-OLED Saver", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1079,12 +1091,170 @@ namespace QdOledSaver
             if (monitor.SelectedIndex >= 0) s.Monitor = monitorIds[monitor.SelectedIndex];
             return s;
         }
+    }
 
-        static bool IsConnected(string id)
+    // ------------------------------------------------------------------ tray icon
+    static class TrayApp
+    {
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint flags);
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, ref int pv, uint flags);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+
+        const uint SPI_GETSCREENSAVETIMEOUT = 0x000E, SPI_SETSCREENSAVETIMEOUT = 0x000F;
+        const uint SPI_GETSCREENSAVEACTIVE = 0x0010, SPI_SETSCREENSAVEACTIVE = 0x0011;
+        const uint SPIF_UPDATE_AND_BROADCAST = 3;
+        const string DesktopKey = @"Control Panel\Desktop";
+        static readonly int[] IdleChoices = { 1, 3, 5, 10, 15, 30 };
+
+        static NotifyIcon icon;
+        static ConfigForm config;
+        static ToolStripMenuItem enableItem, idleMenu;
+
+        // The .scr Windows should run. The tray runs as QdOledSaverTray.exe next to it after install.ps1.
+        static string ScrPath
         {
-            foreach (Screen sc in Screen.AllScreens)
-                if (Monitors.HardwareIds(sc).Contains(id)) return true;
-            return false;
+            get
+            {
+                string exe = Application.ExecutablePath;
+                if (exe.EndsWith(".scr", StringComparison.OrdinalIgnoreCase)) return exe;
+                string scr = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(exe), "QdOledSaver.scr");
+                return System.IO.File.Exists(scr) ? scr : exe;
+            }
+        }
+
+        public static void Run()
+        {
+            bool first;
+            using (System.Threading.Mutex m = new System.Threading.Mutex(true, @"Local\QdOledSaverTray", out first))
+            {
+                if (!first) return; // already in the tray
+                ContextMenuStrip menu = new ContextMenuStrip();
+                ToolStripMenuItem settings = new ToolStripMenuItem("Settings...", null, delegate { ShowSettings(); });
+                settings.Font = new Font(settings.Font, FontStyle.Bold);
+                menu.Items.Add(settings);
+                menu.Items.Add(new ToolStripMenuItem("Start saver now", null, delegate { StartNow(); }));
+                menu.Items.Add(new ToolStripSeparator());
+                enableItem = new ToolStripMenuItem("Screensaver enabled", null, delegate { SetEnabled(!IsEnabled()); });
+                menu.Items.Add(enableItem);
+                idleMenu = new ToolStripMenuItem("Start after idle");
+                menu.Items.Add(idleMenu);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("Exit tray icon", null, delegate { Application.Exit(); }));
+                menu.Opening += delegate { RefreshMenu(); };
+
+                icon = new NotifyIcon();
+                icon.Icon = MakeIcon(SystemInformation.SmallIconSize.Width);
+                icon.Text = "QD-OLED Saver";
+                icon.ContextMenuStrip = menu;
+                icon.MouseDoubleClick += delegate(object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowSettings(); };
+                icon.Visible = true;
+                RefreshMenu();
+
+                Application.Run();
+                icon.Visible = false;
+                icon.Dispose();
+            }
+        }
+
+        static void RefreshMenu()
+        {
+            enableItem.Checked = IsEnabled();
+            int cur = IdleMinutes();
+            idleMenu.DropDownItems.Clear();
+            List<int> choices = new List<int>(IdleChoices);
+            if (cur > 0 && !choices.Contains(cur)) { choices.Add(cur); choices.Sort(); }
+            foreach (int min in choices)
+            {
+                int m = min;
+                ToolStripMenuItem it = new ToolStripMenuItem(m + (m == 1 ? " minute" : " minutes"), null, delegate { SetIdleMinutes(m); });
+                it.Checked = m == cur;
+                idleMenu.DropDownItems.Add(it);
+            }
+            icon.Text = "QD-OLED Saver - " + (enableItem.Checked ? "on, after " + cur + " min idle" : "off");
+        }
+
+        static void ShowSettings()
+        {
+            if (config != null && !config.IsDisposed) { config.Activate(); return; }
+            config = new ConfigForm();
+            config.Icon = icon.Icon;
+            config.ShowInTaskbar = true;
+            config.Show();
+            config.Activate();
+        }
+
+        static void StartNow()
+        {
+            Settings s = Settings.Load();
+            if (s.Monitor != Settings.AllMonitors && !Monitors.IsConnected(s.Monitor))
+            {
+                icon.ShowBalloonTip(4000, "QD-OLED Saver", Monitors.Label(s.Monitor) + " isn't connected, so the screensaver does nothing.", ToolTipIcon.Info);
+                return;
+            }
+            ProcessStartInfo psi = new ProcessStartInfo(ScrPath, "/s");
+            psi.UseShellExecute = false; // ShellExecute on a .scr would force /S anyway, but keep it explicit
+            Process.Start(psi);
+        }
+
+        static bool IsEnabled()
+        {
+            int active = 0;
+            SystemParametersInfo(SPI_GETSCREENSAVEACTIVE, 0, ref active, 0);
+            string current = null;
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(DesktopKey))
+                if (k != null) current = k.GetValue("SCRNSAVE.EXE") as string;
+            return active != 0 && current != null &&
+                   string.Equals(System.IO.Path.GetFullPath(current), ScrPath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Same as picking QdOledSaver / (None) in Windows' screen saver settings.
+        static void SetEnabled(bool on)
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(DesktopKey))
+            {
+                if (on) k.SetValue("SCRNSAVE.EXE", ScrPath);
+                else k.DeleteValue("SCRNSAVE.EXE", false);
+            }
+            SystemParametersInfo(SPI_SETSCREENSAVEACTIVE, on ? 1u : 0u, IntPtr.Zero, SPIF_UPDATE_AND_BROADCAST);
+            RefreshMenu();
+        }
+
+        static int IdleMinutes()
+        {
+            int secs = 0;
+            SystemParametersInfo(SPI_GETSCREENSAVETIMEOUT, 0, ref secs, 0);
+            return (secs + 30) / 60;
+        }
+
+        static void SetIdleMinutes(int min)
+        {
+            SystemParametersInfo(SPI_SETSCREENSAVETIMEOUT, (uint)(min * 60), IntPtr.Zero, SPIF_UPDATE_AND_BROADCAST);
+            RefreshMenu();
+        }
+
+        // Small cyan-to-magenta ring on black, drawn at the tray's icon size.
+        static Icon MakeIcon(int size)
+        {
+            using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    float pw = Math.Max(2f, size / 7f);
+                    RectangleF r = new RectangleF(pw / 2f, pw / 2f, size - pw - 1, size - pw - 1);
+                    using (SolidBrush fill = new SolidBrush(Color.Black)) g.FillEllipse(fill, r);
+                    using (LinearGradientBrush grad = new LinearGradientBrush(new PointF(0, 0), new PointF(size, size),
+                               Color.FromArgb(0, 230, 255), Color.FromArgb(255, 40, 200)))
+                    using (Pen p = new Pen(grad, pw)) g.DrawEllipse(p, r);
+                    float d = Math.Max(2f, size / 6f);
+                    using (SolidBrush star = new SolidBrush(Color.White)) g.FillEllipse(star, size * 0.55f - d / 2, size * 0.38f - d / 2, d, d);
+                }
+                IntPtr h = bmp.GetHicon();
+                Icon ic = (Icon)Icon.FromHandle(h).Clone();
+                DestroyIcon(h);
+                return ic;
+            }
         }
     }
 }
