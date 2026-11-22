@@ -11,10 +11,25 @@ A lightweight, burn-in-friendly Windows screensaver (`.scr`) made for QD-OLED / 
 
 ## Only on the OLED monitor
 - Effects run only on the monitor chosen in Settings. The default is the **Alienware AW2726DM** (hardware ID `DELD1E7`).
-- Any other screen that's on (for example the laptop panel in Extend mode) goes **plain black** while the saver runs.
+- Any other screen that's on (for example the laptop panel in Extend mode) goes **plain black** while the saver runs, unless **Leave other monitors on** is ticked in Settings (see below).
 - If the OLED **isn't connected**, the saver does nothing and Windows just turns the display off on its normal schedule.
 - To pick a different monitor, open Settings (`.\dist\QdOledSaver.scr /c`) → **Show effects on**. Choose "All monitors" to use every screen.
 - To see which IDs your monitors have, run `.\dist\QdOledSaver.scr /monitors`.
+
+## OLED only, other monitors keep working
+Tick **Leave other monitors on (don't black them out)** in Settings, or use **Start on OLED only** in the tray menu.
+- Only the OLED shows the saver. The other monitors stay on and you can keep working there: the saver never takes focus.
+- Moving the mouse, clicking, or typing on the other monitors does **not** stop it.
+- It stops when the mouse moves onto the OLED, when you click on the OLED, or via tray → **Stop saver**.
+- If the mouse is already on the OLED when you pick it from the tray, move it off first; the next time it comes back onto the OLED, the saver stops.
+- Not available when Settings → **Show effects on** is "All monitors".
+- If Windows is set to "On resume, display logon screen", Windows locks the PC when the saver stops, even if you were using another monitor.
+
+## Esc-only mode
+Tray → **Start now (Esc to exit)** (all monitors) or **Start on OLED only (Esc to exit)**.
+- The mouse and every other key are ignored; only **Esc** stops it.
+- Esc works even while another app has focus (OLED-only version). The key still reaches that app too.
+- Esc may not register while a window running as administrator has focus; use tray → **Stop saver** then.
 
 ## Starts automatically
 After `install.ps1`, Windows starts the saver by itself whenever the PC is idle for 5 minutes, every time you turn on the laptop. Nothing needs to run at startup.
@@ -24,6 +39,9 @@ After `install.ps1`, Windows starts the saver by itself whenever the PC is idle 
 
 - **Settings...**: opens the settings dialog (double-clicking the icon does this too)
 - **Start saver now**: runs the screensaver right away
+- **Start now (Esc to exit)**: runs it on all monitors; only Esc stops it
+- **Start on OLED only** / **Start on OLED only (Esc to exit)**: see the sections above
+- **Stop saver**: stops a running saver (greyed out when none is running)
 - **Screensaver enabled**: a checkmark that turns the Windows screensaver on or off (same as picking QdOledSaver / (None) in Windows)
 - **Start after idle**: 1 / 3 / 5 / 10 / 15 / 30 minutes
 - **Exit tray icon**: hides the icon until the next sign-in. The screensaver keeps working.
@@ -73,10 +91,12 @@ in Windows, and adds the tray icon (an HKCU `Run` entry named `QdOledSaverTray`)
 ```powershell
 .\dist\QdOledSaver.scr /s     # run fullscreen now (move the mouse or press a key to exit)
 .\dist\QdOledSaver.scr /c     # open the settings dialog
+.\dist\QdOledSaver.scr /s /oled        # only the OLED, other monitors stay usable
+.\dist\QdOledSaver.scr /s /esc         # only Esc exits (add /oled for OLED only)
 ```
 Note: in PowerShell, run the `.scr` directly as above. `Start-Process` on a `.scr` always forces `/S` and ignores other arguments.
 
-Settings are saved in `HKCU\Software\QdOledSaver`: effect, monitor, brightness (10–100%), cycle minutes, go-black-after minutes, and 24-hour clock.
+Settings are saved in `HKCU\Software\QdOledSaver`: effect, monitor, leave other monitors on, brightness (10–100%), cycle minutes, go-black-after minutes, and 24-hour clock.
 
 After rebuilding, run `install.ps1` again so Windows uses the new version in `%LOCALAPPDATA%\QdOledSaver\`.
 

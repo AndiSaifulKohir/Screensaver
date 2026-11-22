@@ -67,7 +67,9 @@ namespace QdOledSaver
             }
             else if (mode == "/s")
             {
-                RunFullscreen();
+                // Extra flags (used by the tray): /oled = only the chosen monitor, others stay usable;
+                // /esc = ignore mouse and other keys, only Esc exits.
+                RunFullscreen(HasFlag(args, "/oled"), HasFlag(args, "/esc"));
             }
             else if (mode == "/p")
             {
@@ -82,7 +84,35 @@ namespace QdOledSaver
         }
 
 
-        static void RunFullscreen()
+        static bool HasFlag(string[] args, string flag)
+        {
+            for (int i = 1; i < args.Length; i++)
+                if (string.Equals(args[i].Trim(), flag, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public const string RunningMutexName = @"Local\QdOledSaverRunning";
+        public const string StopEventName = @"Local\QdOledSaverStop";
+
+        // Low-level keyboard hook: sees Esc even while another app has focus (the key is passed on, not eaten).
+        delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LowLevelKeyboardProc fn, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+        static LowLevelKeyboardProc hookProc; // kept in a field so the GC doesn't collect it
+        static IntPtr hook;
+        static volatile bool escPressed;
+
+        static IntPtr KeyboardHook(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0 && (wParam.ToInt32() == 0x0100 /*WM_KEYDOWN*/ || wParam.ToInt32() == 0x0104 /*WM_SYSKEYDOWN*/)
+                && Marshal.ReadInt32(lParam) == 0x1B /*VK_ESCAPE*/)
+                escPressed = true;
+            return CallNextHookEx(hook, code, wParam, lParam);
+        }
+
+        static void RunFullscreen(bool oledFlag, bool escOnly)
         {
             Settings s = Settings.Load();
             Screen[] screens = Screen.AllScreens;
@@ -94,14 +124,66 @@ namespace QdOledSaver
             // The chosen (OLED) monitor isn't connected: do nothing, Windows just turns the display off as usual.
             if (targets.Count == 0) return;
 
-            int seed = Environment.TickCount;
-            foreach (Screen screen in screens)
+            // Other monitors stay on and usable (only meaningful when one monitor is chosen).
+            bool othersOn = (oledFlag || s.OthersStayOn) && s.Monitor != Settings.AllMonitors;
+
+            bool firstInstance;
+            using (System.Threading.Mutex running = new System.Threading.Mutex(true, RunningMutexName, out firstInstance))
+            using (System.Threading.EventWaitHandle stop = new System.Threading.EventWaitHandle(
+                       false, System.Threading.EventResetMode.ManualReset, StopEventName))
             {
-                // Effects on the chosen monitor(s); every other screen is plain black.
-                SaverForm f = new SaverForm(screen.Bounds, s, seed++, !targets.Contains(screen));
-                f.Show();
+                if (!firstInstance) return; // a saver is already running (e.g. Windows' idle start during an Esc-only run)
+                stop.Reset();
+
+                int seed = Environment.TickCount;
+                foreach (Screen screen in screens)
+                {
+                    bool target = targets.Contains(screen);
+                    if (othersOn && !target) continue; // leave this monitor alone
+                    // Effects on the chosen monitor(s); every other screen is plain black.
+                    SaverForm f = new SaverForm(screen.Bounds, s, seed++, !target, othersOn, escOnly);
+                    f.Show();
+                }
+
+                // When others stay on: exit once the mouse enters the OLED. If it starts there, a /oled (tray)
+                // start waits until it has left once; an idle start exits on a real move, like a normal saver.
+                Point start = Cursor.Position;
+                bool startInside = InAny(targets, start);
+                bool armed = !startInside;
+
+                Timer poll = new Timer();
+                poll.Interval = 50;
+                poll.Tick += delegate
+                {
+                    if (escPressed || stop.WaitOne(0)) { poll.Stop(); Application.Exit(); return; }
+                    if (!othersOn || escOnly) return;
+                    Point p = Cursor.Position;
+                    bool inside = InAny(targets, p);
+                    if (!inside) { armed = true; return; }
+                    bool moved = Math.Abs(p.X - start.X) > 8 || Math.Abs(p.Y - start.Y) > 8;
+                    if (armed || (!oledFlag && moved)) { poll.Stop(); Application.Exit(); }
+                };
+                poll.Start();
+
+                if (escOnly)
+                {
+                    hookProc = KeyboardHook;
+                    hook = SetWindowsHookEx(13 /*WH_KEYBOARD_LL*/, hookProc, GetModuleHandle(null), 0);
+                }
+                try { Application.Run(); }
+                finally
+                {
+                    if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+                    poll.Dispose();
+                    running.ReleaseMutex();
+                }
             }
-            Application.Run();
+        }
+
+        static bool InAny(List<Screen> screens, Point p)
+        {
+            foreach (Screen sc in screens) if (sc.Bounds.Contains(p)) return true;
+            return false;
         }
 
         static void RenderShot(int id, string path, int w, int h, double secs)
@@ -233,6 +315,8 @@ namespace QdOledSaver
         // DELD1E7 = Alienware AW2726DM. "*" = run effects on every monitor.
         public string Monitor = "DELD1E7";
         public const string AllMonitors = "*";
+        // True: only the chosen monitor runs the saver; other monitors stay on and usable.
+        public bool OthersStayOn = false;
 
         const string KeyPath = @"Software\QdOledSaver";
 
@@ -250,6 +334,7 @@ namespace QdOledSaver
                         s.CycleMinutes = Clamp(ReadInt(k, "CycleMinutes", s.CycleMinutes), 1, 60);
                         s.BlackAfterMinutes = Clamp(ReadInt(k, "BlackAfterMinutes", s.BlackAfterMinutes), 0, 240);
                         s.Clock24h = ReadInt(k, "Clock24h", 1) != 0;
+                        s.OthersStayOn = ReadInt(k, "OthersStayOn", 0) != 0;
                         string m = k.GetValue("Monitor") as string;
                         if (!string.IsNullOrEmpty(m)) s.Monitor = m.Trim().ToUpperInvariant();
                     }
@@ -268,6 +353,7 @@ namespace QdOledSaver
                 k.SetValue("CycleMinutes", CycleMinutes, RegistryValueKind.DWord);
                 k.SetValue("BlackAfterMinutes", BlackAfterMinutes, RegistryValueKind.DWord);
                 k.SetValue("Clock24h", Clock24h ? 1 : 0, RegistryValueKind.DWord);
+                k.SetValue("OthersStayOn", OthersStayOn ? 1 : 0, RegistryValueKind.DWord);
                 k.SetValue("Monitor", Monitor, RegistryValueKind.String);
             }
         }
@@ -826,15 +912,49 @@ namespace QdOledSaver
         Size initSize;
 
         readonly bool blackOnly;   // non-target screens: plain black, no effects
+        readonly bool othersOn;    // other monitors stay usable: never take focus; exit is handled by Program's poll
+        readonly bool escOnly;     // ignore mouse and keys; only Esc (global hook in Program) exits
         Rectangle fullBounds;
+        static Cursor blankCursor;
 
-        public SaverForm(Rectangle bounds, Settings s, int seed, bool blackOnly) : this(s, seed)
+        public SaverForm(Rectangle bounds, Settings s, int seed, bool blackOnly, bool othersOn, bool escOnly) : this(s, seed)
         {
             this.blackOnly = blackOnly;
+            this.othersOn = othersOn;
+            this.escOnly = escOnly;
             fullBounds = bounds;
             StartPosition = FormStartPosition.Manual;
             Bounds = bounds;
             TopMost = true;
+            if (othersOn) Cursor = BlankCursor(); // per-window, so the cursor stays visible on the other monitors
+        }
+
+        static Cursor BlankCursor()
+        {
+            if (blankCursor == null)
+                using (Bitmap b = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+                    blankCursor = new Cursor(b.GetHicon());
+            return blankCursor;
+        }
+
+        // When other monitors stay on, showing or clicking the saver must not steal focus from the app in use.
+        protected override bool ShowWithoutActivation { get { return othersOn; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                if (othersOn) cp.ExStyle |= 0x08000000 /*WS_EX_NOACTIVATE*/ | 0x00000080 /*WS_EX_TOOLWINDOW*/;
+                return cp;
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // Esc-only: don't let Alt+F4 close one screen's window and leave the rest running.
+            if (escOnly && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; return; }
+            base.OnFormClosing(e);
         }
 
         protected override void WndProc(ref Message m)
@@ -879,7 +999,7 @@ namespace QdOledSaver
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            if (!preview) Cursor.Hide();
+            if (!preview && !othersOn) Cursor.Hide();
             if (!preview && Bounds != fullBounds) Bounds = fullBounds;
             cycleIndex = rng.Next(3);
             if (blackOnly) SetEffect(Settings.Black);
@@ -936,13 +1056,13 @@ namespace QdOledSaver
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (preview) return;
+            if (preview || othersOn || escOnly) return; // othersOn: Program polls the cursor position instead
             if (!mouseSeen) { mouseSeen = true; mouseStart = e.Location; return; }
             if (Math.Abs(e.X - mouseStart.X) > 8 || Math.Abs(e.Y - mouseStart.Y) > 8) Application.Exit();
         }
 
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!preview) Application.Exit(); }
-        protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (!preview) Application.Exit(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!preview && !escOnly) Application.Exit(); }
+        protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (!preview && !escOnly) Application.Exit(); }
 
         protected override void Dispose(bool disposing)
         {
@@ -960,6 +1080,7 @@ namespace QdOledSaver
         readonly NumericUpDown cycle = new NumericUpDown();
         readonly NumericUpDown blackAfter = new NumericUpDown();
         readonly CheckBox h24 = new CheckBox();
+        readonly CheckBox othersOn = new CheckBox();
         readonly ComboBox monitor = new ComboBox();
         readonly List<string> monitorIds = new List<string>();
 
@@ -973,7 +1094,7 @@ namespace QdOledSaver
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(470, 360);
+            ClientSize = new Size(470, 390);
 
             Settings s = Settings.Load();
             int lx = 16, cx = 230, y = 18;
@@ -986,7 +1107,7 @@ namespace QdOledSaver
             Controls.Add(effect);
 
             y += 40;
-            AddLabel("Show effects on (others go black)", lx, y);
+            AddLabel("Show effects on", lx, y);
             monitor.DropDownStyle = ComboBoxStyle.DropDownList;
             foreach (Screen sc in Screen.AllScreens)
                 foreach (string id in Monitors.HardwareIds(sc))
@@ -1031,6 +1152,14 @@ namespace QdOledSaver
             h24.SetBounds(lx, y, 200, 22);
             Controls.Add(h24);
 
+            y += 28;
+            othersOn.Text = "Leave other monitors on (don't black them out)";
+            othersOn.Checked = s.OthersStayOn;
+            othersOn.SetBounds(lx, y, 440, 22);
+            Controls.Add(othersOn);
+            monitor.SelectedIndexChanged += delegate { othersOn.Enabled = monitorIds[monitor.SelectedIndex] != Settings.AllMonitors; };
+            othersOn.Enabled = s.Monitor != Settings.AllMonitors;
+
             y += 34;
             Label tip = new Label();
             tip.ForeColor = SystemColors.GrayText;
@@ -1040,7 +1169,7 @@ namespace QdOledSaver
             Controls.Add(tip);
 
             Button test = new Button(); test.Text = "Save + test";
-            test.SetBounds(lx, 316, 100, 28);
+            test.SetBounds(lx, 346, 100, 28);
             test.Click += delegate
             {
                 Settings c = Collect();
@@ -1058,12 +1187,12 @@ namespace QdOledSaver
             Controls.Add(test);
 
             Button ok = new Button(); ok.Text = "OK";
-            ok.SetBounds(274, 316, 88, 28);
+            ok.SetBounds(274, 346, 88, 28);
             ok.Click += delegate { Collect().Save(); Close(); };
             Controls.Add(ok);
 
             Button cancel = new Button(); cancel.Text = "Cancel";
-            cancel.SetBounds(368, 316, 88, 28);
+            cancel.SetBounds(368, 346, 88, 28);
             cancel.Click += delegate { Close(); };
             Controls.Add(cancel);
 
@@ -1088,6 +1217,7 @@ namespace QdOledSaver
             s.CycleMinutes = (int)cycle.Value;
             s.BlackAfterMinutes = (int)blackAfter.Value;
             s.Clock24h = h24.Checked;
+            s.OthersStayOn = othersOn.Checked;
             if (monitor.SelectedIndex >= 0) s.Monitor = monitorIds[monitor.SelectedIndex];
             return s;
         }
@@ -1108,7 +1238,7 @@ namespace QdOledSaver
 
         static NotifyIcon icon;
         static ConfigForm config;
-        static ToolStripMenuItem enableItem, idleMenu;
+        static ToolStripMenuItem enableItem, idleMenu, oledItem, oledEscItem, stopItem;
 
         // The .scr Windows should run. The tray runs as QdOledSaverTray.exe next to it after install.ps1.
         static string ScrPath
@@ -1132,7 +1262,14 @@ namespace QdOledSaver
                 ToolStripMenuItem settings = new ToolStripMenuItem("Settings...", null, delegate { ShowSettings(); });
                 settings.Font = new Font(settings.Font, FontStyle.Bold);
                 menu.Items.Add(settings);
-                menu.Items.Add(new ToolStripMenuItem("Start saver now", null, delegate { StartNow(); }));
+                menu.Items.Add(new ToolStripMenuItem("Start saver now", null, delegate { StartNow(false, false); }));
+                menu.Items.Add(new ToolStripMenuItem("Start now (Esc to exit)", null, delegate { StartNow(false, true); }));
+                oledItem = new ToolStripMenuItem("Start on OLED only", null, delegate { StartNow(true, false); });
+                menu.Items.Add(oledItem);
+                oledEscItem = new ToolStripMenuItem("Start on OLED only (Esc to exit)", null, delegate { StartNow(true, true); });
+                menu.Items.Add(oledEscItem);
+                stopItem = new ToolStripMenuItem("Stop saver", null, delegate { StopSaver(); });
+                menu.Items.Add(stopItem);
                 menu.Items.Add(new ToolStripSeparator());
                 enableItem = new ToolStripMenuItem("Screensaver enabled", null, delegate { SetEnabled(!IsEnabled()); });
                 menu.Items.Add(enableItem);
@@ -1159,6 +1296,9 @@ namespace QdOledSaver
         static void RefreshMenu()
         {
             enableItem.Checked = IsEnabled();
+            bool oneMonitor = Settings.Load().Monitor != Settings.AllMonitors;
+            oledItem.Enabled = oledEscItem.Enabled = oneMonitor; // "All monitors" chosen: nothing would stay on
+            stopItem.Enabled = SaverRunning();
             int cur = IdleMinutes();
             idleMenu.DropDownItems.Clear();
             List<int> choices = new List<int>(IdleChoices);
@@ -1183,7 +1323,22 @@ namespace QdOledSaver
             config.Activate();
         }
 
-        static void StartNow()
+        static bool SaverRunning()
+        {
+            System.Threading.Mutex m;
+            if (!System.Threading.Mutex.TryOpenExisting(Program.RunningMutexName, out m)) return false;
+            m.Dispose();
+            return true;
+        }
+
+        static void StopSaver()
+        {
+            System.Threading.EventWaitHandle ev;
+            if (System.Threading.EventWaitHandle.TryOpenExisting(Program.StopEventName, out ev))
+                using (ev) ev.Set();
+        }
+
+        static void StartNow(bool oledOnly, bool escOnly)
         {
             Settings s = Settings.Load();
             if (s.Monitor != Settings.AllMonitors && !Monitors.IsConnected(s.Monitor))
@@ -1191,7 +1346,8 @@ namespace QdOledSaver
                 icon.ShowBalloonTip(4000, "QD-OLED Saver", Monitors.Label(s.Monitor) + " isn't connected, so the screensaver does nothing.", ToolTipIcon.Info);
                 return;
             }
-            ProcessStartInfo psi = new ProcessStartInfo(ScrPath, "/s");
+            if (SaverRunning()) return;
+            ProcessStartInfo psi = new ProcessStartInfo(ScrPath, "/s" + (oledOnly ? " /oled" : "") + (escOnly ? " /esc" : ""));
             psi.UseShellExecute = false; // ShellExecute on a .scr would force /S anyway, but keep it explicit
             Process.Start(psi);
         }
