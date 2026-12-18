@@ -23,3 +23,7 @@ When something fails repeatedly, when user has to re-explain, or when a workarou
 - Test visuals with `QdOledSaver.scr /shot <id> out.png w h secs`, not fullscreen.
 - .NET Framework `Screen.DeviceName` has trailing NULs; trim before EnumDisplayDevices.
 - User's OLED: Alienware AW2726DM, hardware ID DELD1E7, 2560x1440.
+
+## Response Style
+
+Answer concisely.
