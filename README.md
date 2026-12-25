@@ -7,7 +7,7 @@ A lightweight, burn-in-friendly Windows screensaver (`.scr`) made for QD-OLED / 
 - **Nothing stays still.** The clock drifts and bounces, the starfield's centre wanders, and the aurora flows, so no pixel shows the same image for long.
 - **Goes fully black after N minutes** (default 30) so the panel can rest if you leave the PC on for a long time.
 - **Grayscale text smoothing.** ClearType assumes RGB-stripe subpixels and causes coloured fringes on QD-OLED's triangular layout, so it isn't used.
-- **Low CPU.** Measured at 2560×1440: Clock ~12%, Starfield ~30%, Aurora ~12% of one CPU core.
+- **Low CPU.** Measured at 2560×1440: Clock ~1%, Starfield ~25%, Aurora ~13% of one CPU core.
 
 ## Only on the OLED monitor
 - Effects run only on the monitor chosen in Settings. The default is the **Alienware AW2726DM** (hardware ID `DELD1E7`).
@@ -31,11 +31,22 @@ Tray → **Start now (Esc to exit)** (all monitors) or **Start on OLED only (Esc
 - Esc works even while another app has focus (OLED-only version). The key still reaches that app too.
 - Esc may not register while a window running as administrator has focus; use tray → **Stop saver** then.
 
-## Starts automatically
-After `install.ps1`, Windows starts the saver by itself whenever the PC is idle for 5 minutes, every time you turn on the laptop. Nothing needs to run at startup.
+## Open it
+Double-click **QD-OLED Saver** in the `GitHub-Push` folder. Move the mouse or press any key to stop it. The first second is ignored, so a hand still moving after the double-click doesn't close it.
+**QD-OLED Saver Settings** in the same folder opens the settings.
+
+It does not start with the laptop and not after idle time, so the OLED is only protected when you start it, or when Windows turns the display off (see Tips). To let Windows start it after idle time as well:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 5
+```
+It closes by itself when the monitors change, the laptop goes to sleep, or the PC locks.
+
+## If it gets stuck
+Drawing, mouse and keys run on one thread. A second thread watches it: when it is silent for 5 seconds, or the saver doesn't close within 2 seconds, the saver is ended by force.
+What happened is written to `%LOCALAPPDATA%\QdOledSaver\saver.log`: the effect, how long it ran, the last step and the stack. No file means that it never happened.
 
 ## Tray icon
-`install.ps1` also puts a small ring icon in the notification area (the hidden icons behind **^** next to the clock), and it starts each time you sign in. Right-click it for:
+Optional, and not started for you: `& "$env:LOCALAPPDATA\QdOledSaver\QdOledSaverTray.exe" /tray` puts a small ring icon in the notification area (the hidden icons behind **^** next to the clock). Right-click it for:
 
 - **Settings...**: opens the settings dialog (double-clicking the icon does this too)
 - **Start saver now**: runs the screensaver right away
@@ -44,22 +55,16 @@ After `install.ps1`, Windows starts the saver by itself whenever the PC is idle 
 - **Stop saver**: stops a running saver (greyed out when none is running)
 - **Screensaver enabled**: a checkmark that turns the Windows screensaver on or off (same as picking QdOledSaver / (None) in Windows)
 - **Start after idle**: 1 / 3 / 5 / 10 / 15 / 30 minutes
-- **Exit tray icon**: hides the icon until the next sign-in. The screensaver keeps working.
+- **Exit tray icon**: removes the icon. The shortcuts keep working.
 
 To keep the icon always visible, drag it from the hidden area onto the taskbar, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
-To start it by hand: `& "$env:LOCALAPPDATA\QdOledSaver\QdOledSaverTray.exe" /tray`. Only one runs at a time.
-The tray is a copy of the saver named `QdOledSaverTray.exe`, because Windows would force `/S` on a `.scr` started at sign-in.
+Only one runs at a time. `QdOledSaverTray.exe` is a copy of the saver under an `.exe` name; the shortcuts use it too, because Windows opens a `.scr` with the program that owns that file type (AutoCAD on this laptop).
 
-## Turn it off
-Pick whichever fits:
-
-1. **Pause it (keep it installed):** Windows Settings → **Personalization → Lock screen → Screen saver**. Set **Screen saver** to **(None)** and click **OK**. To turn it back on, choose **QdOledSaver** again in the same place, or run `install.ps1` again.
-2. **Remove it completely:**
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
-   ```
-   This unsets the screensaver, removes the tray icon and its sign-in entry, and deletes `%LOCALAPPDATA%\QdOledSaver\` and the saved settings.
-3. **Change the idle time instead:** `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 10`
+## Remove it
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+```
+This removes the shortcuts, the idle start if it was on, `%LOCALAPPDATA%\QdOledSaver\` and the saved settings.
 
 ## Effects
 | Effect | What it looks like |
@@ -79,13 +84,13 @@ Run these from this folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1        # -> dist\QdOledSaver.scr
-powershell -ExecutionPolicy Bypass -File .\install.ps1      # set as screensaver, starts after 5 min idle
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 3   # custom idle time
+powershell -ExecutionPolicy Bypass -File .\install.ps1      # build, install, make the two shortcuts
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 3   # also start after 3 idle minutes
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1    # remove it and its settings
 ```
 
-`install.ps1` copies the saver to `%LOCALAPPDATA%\QdOledSaver\` (no admin rights needed), selects it
-in Windows, and adds the tray icon (an HKCU `Run` entry named `QdOledSaverTray`). You can also pick it later under **Settings → Personalization → Lock screen → Screen saver**.
+`install.ps1` builds the saver, copies it to `%LOCALAPPDATA%\QdOledSaver\` (no admin rights needed) and makes the shortcuts. For another folder, add `-ShortcutFolder "C:\path\to\folder"`.
+Without `-Minutes` it turns off the idle start and the sign-in entry of earlier versions.
 
 ## Try it / change settings
 ```powershell
@@ -93,16 +98,24 @@ in Windows, and adds the tray icon (an HKCU `Run` entry named `QdOledSaverTray`)
 .\dist\QdOledSaver.scr /c     # open the settings dialog
 .\dist\QdOledSaver.scr /s /oled        # only the OLED, other monitors stay usable
 .\dist\QdOledSaver.scr /s /esc         # only Esc exits (add /oled for OLED only)
+.\dist\QdOledSaver.scr /s /now         # as the shortcut does: ignores the first second
 ```
 Note: in PowerShell, run the `.scr` directly as above. `Start-Process` on a `.scr` always forces `/S` and ignores other arguments.
 
 Settings are saved in `HKCU\Software\QdOledSaver`: effect, monitor, leave other monitors on, brightness (10–100%), cycle minutes, go-black-after minutes, and 24-hour clock.
 
-After rebuilding, run `install.ps1` again so Windows uses the new version in `%LOCALAPPDATA%\QdOledSaver\`.
+After a change of the code, run `install.ps1` again.
 
 Developer helper (renders a PNG without opening a window):
 ```powershell
 .\dist\QdOledSaver.scr /shot <1=Clock|2=Stars|3=Aurora> out.png [width height seconds]
+```
+
+## Test
+These show the saver on your screens; leave mouse and keyboard alone. Freeze adds a test entry to `saver.log`.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tests\hang.ps1 -Mode Freeze   # stops the UI thread on purpose: must be gone within 8 s
+powershell -ExecutionPolicy Bypass -File .\tests\hang.ps1 -Mode Stress   # every effect must keep answering and close on a key
 ```
 
 ## Tips for your QD-OLED
@@ -116,4 +129,5 @@ src\QdOledSaver.cs   all source (screensaver, effects, settings dialog, tray ico
 build.ps1            compile to dist\QdOledSaver.scr
 install.ps1          install for the current user
 uninstall.ps1        remove
+tests\hang.ps1       checks that it cannot get stuck
 ```

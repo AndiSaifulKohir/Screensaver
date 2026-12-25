@@ -18,7 +18,8 @@ When something fails repeatedly, when user has to re-explain, or when a workarou
 
 - Built-in csc.exe is C# 5: no interpolation, `?.`, `out var`, expression bodies.
 - `Start-Process` on .scr forces `/S`; launch via ProcessStartInfo UseShellExecute=false.
-- Tray runs as `QdOledSaverTray.exe` copy; Run key would force `/S` on .scr.
+- Shortcuts must target the `QdOledSaverTray.exe` copy; `.scr` opens AutoCAD here.
+- Run `/s ...` tests from PowerShell; Git Bash rewrites the flags into paths.
 - GDI+ DrawImage scaling and full-screen redraws are slow; use DIB section + BitBlt.
 - Test visuals with `QdOledSaver.scr /shot <id> out.png w h secs`, not fullscreen.
 - .NET Framework `Screen.DeviceName` has trailing NULs; trim before EnumDisplayDevices.

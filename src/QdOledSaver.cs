@@ -55,6 +55,11 @@ namespace QdOledSaver
                 double secs = args.Length > 5 ? double.Parse(args[5]) : 20;
                 RenderShot(id, args[2], w, hgt, secs);
             }
+            else if (args.Length > 1 && args[0].ToLowerInvariant() == "/icon")
+            {
+                // Used by install.ps1: writes the icon file for the shortcuts.
+                TrayApp.WriteIcon(args[1]);
+            }
             else if (args.Length > 0 && args[0].ToLowerInvariant() == "/monitors")
             {
                 // Diagnostic: list connected monitors and their hardware IDs.
@@ -67,9 +72,10 @@ namespace QdOledSaver
             }
             else if (mode == "/s")
             {
-                // Extra flags (used by the tray): /oled = only the chosen monitor, others stay usable;
-                // /esc = ignore mouse and other keys, only Esc exits.
-                RunFullscreen(HasFlag(args, "/oled"), HasFlag(args, "/esc"));
+                // Extra flags: /oled = only the chosen monitor, others stay usable;
+                // /esc = ignore mouse and other keys, only Esc exits;
+                // /now = started by hand: ignore the hand still moving, and say so if the monitor is missing.
+                RunFullscreen(HasFlag(args, "/oled"), HasFlag(args, "/esc"), HasFlag(args, "/now"));
             }
             else if (mode == "/p")
             {
@@ -112,7 +118,27 @@ namespace QdOledSaver
             return CallNextHookEx(hook, code, wParam, lParam);
         }
 
-        static void RunFullscreen(bool oledFlag, bool escOnly)
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        static bool KeyDown(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
+
+        // True during the first second of a start by hand: the saver ignores mouse and keys.
+        public static volatile bool Settling;
+        // Set by system events (which may arrive on another thread); the poll below acts on it.
+        static volatile bool leave;
+
+        static void RunFullscreen(bool oledFlag, bool escOnly, bool now)
+        {
+            // Without this .NET opens an error dialog and the saver stays on screen behind it.
+            Application.ThreadException += delegate(object o, System.Threading.ThreadExceptionEventArgs e) { Guard.Fail(e.Exception); };
+            bool shown = false;
+            try { shown = ShowSaver(oledFlag, escOnly, now); }
+            catch (Exception ex) { shown = true; Guard.Fail(ex); }
+            // Leave without the .NET shutdown, which could itself get stuck with the windows still on screen.
+            if (shown) Guard.EndProcess(0);
+        }
+
+        // False when nothing was shown.
+        static bool ShowSaver(bool oledFlag, bool escOnly, bool now)
         {
             Settings s = Settings.Load();
             Screen[] screens = Screen.AllScreens;
@@ -122,7 +148,12 @@ namespace QdOledSaver
                     targets.Add(screen);
 
             // The chosen (OLED) monitor isn't connected: do nothing, Windows just turns the display off as usual.
-            if (targets.Count == 0) return;
+            if (targets.Count == 0)
+            {
+                if (now) MessageBox.Show(Monitors.Label(s.Monitor) + " isn't connected, so the screensaver does nothing.",
+                                         "QD-OLED Saver", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
 
             // Other monitors stay on and usable (only meaningful when one monitor is chosen).
             bool othersOn = (oledFlag || s.OthersStayOn) && s.Monitor != Settings.AllMonitors;
@@ -132,8 +163,10 @@ namespace QdOledSaver
             using (System.Threading.EventWaitHandle stop = new System.Threading.EventWaitHandle(
                        false, System.Threading.EventResetMode.ManualReset, StopEventName))
             {
-                if (!firstInstance) return; // a saver is already running (e.g. Windows' idle start during an Esc-only run)
+                if (!firstInstance) return false; // a saver is already running (e.g. Windows' idle start during an Esc-only run)
                 stop.Reset();
+                Settling = now;
+                Guard.Start();
 
                 int seed = Environment.TickCount;
                 foreach (Screen screen in screens)
@@ -143,6 +176,7 @@ namespace QdOledSaver
                     // Effects on the chosen monitor(s); every other screen is plain black.
                     SaverForm f = new SaverForm(screen.Bounds, s, seed++, !target, othersOn, escOnly);
                     f.Show();
+                    Guard.Beat();
                 }
 
                 // When others stay on: exit once the mouse enters the OLED. If it starts there, a /oled (tray)
@@ -151,17 +185,50 @@ namespace QdOledSaver
                 bool startInside = InAny(targets, start);
                 bool armed = !startInside;
 
+                // Keys and buttons that were already down don't count until they are released.
+                bool[] held = new bool[255];
+                for (int k = 1; k < held.Length; k++) held[k] = KeyDown(k);
+
+                // Windows ends a saver that it started itself when the display turns off or the PC locks.
+                // One started by hand has to do that on its own, or it would still cover the screen afterwards.
+                SystemEvents.DisplaySettingsChanged += delegate { leave = true; };
+                SystemEvents.PowerModeChanged += delegate(object o, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Suspend) leave = true; };
+                SystemEvents.SessionSwitch += delegate(object o, SessionSwitchEventArgs e) { if (e.Reason == SessionSwitchReason.SessionLock) leave = true; };
+
+                Stopwatch age = Stopwatch.StartNew();
                 Timer poll = new Timer();
                 poll.Interval = 50;
                 poll.Tick += delegate
                 {
-                    if (escPressed || stop.WaitOne(0)) { poll.Stop(); Application.Exit(); return; }
-                    if (!othersOn || escOnly) return;
+                    Guard.Beat();
+                    if (escPressed || leave || stop.WaitOne(0)) { poll.Stop(); Guard.Quit(); return; }
+                    // The hook can be dropped by Windows, so look at Esc directly as well.
+                    if (escOnly) { if (KeyDown(0x1B /*VK_ESCAPE*/)) { poll.Stop(); Guard.Quit(); } return; }
                     Point p = Cursor.Position;
+                    if (Settling)
+                    {
+                        start = p;
+                        if (age.ElapsedMilliseconds < 1000) return;
+                        for (int k = 1; k < held.Length; k++) held[k] = KeyDown(k);
+                        Settling = false;
+                    }
+                    bool moved = Math.Abs(p.X - start.X) > 8 || Math.Abs(p.Y - start.Y) > 8;
+                    if (!othersOn)
+                    {
+                        // The windows also react to input themselves; this works when another app has the focus.
+                        bool pressed = false;
+                        for (int k = 1; k < held.Length; k++)
+                        {
+                            bool down = KeyDown(k);
+                            if (down && !held[k]) pressed = true;
+                            if (!down) held[k] = false;
+                        }
+                        if (moved || pressed) { poll.Stop(); Guard.Quit(); }
+                        return;
+                    }
                     bool inside = InAny(targets, p);
                     if (!inside) { armed = true; return; }
-                    bool moved = Math.Abs(p.X - start.X) > 8 || Math.Abs(p.Y - start.Y) > 8;
-                    if (armed || (!oledFlag && moved)) { poll.Stop(); Application.Exit(); }
+                    if (armed || (!oledFlag && moved)) { poll.Stop(); Guard.Quit(); }
                 };
                 poll.Start();
 
@@ -178,6 +245,7 @@ namespace QdOledSaver
                     running.ReleaseMutex();
                 }
             }
+            return true;
         }
 
         static bool InAny(List<Screen> screens, Point p)
@@ -204,6 +272,115 @@ namespace QdOledSaver
                 bmp.Save(path, ImageFormat.Png);
             }
             e.Dispose();
+        }
+    }
+
+    // ------------------------------------------------------------------ guard against getting stuck
+    // Drawing, mouse, keys and closing all run on one thread. If that thread stops, the saver freezes and
+    // nothing can close it. This second thread notices that, writes down where it stopped, and ends the process.
+    static class Guard
+    {
+        [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint exitCode);
+        const int CheckMs = 250, SilentChecks = 20 /*5 s*/, QuitChecks = 8 /*2 s*/, LogWaitMs = 1000;
+
+        // What the UI thread is doing, for the log. Only plain writes, so that it costs nothing.
+        public static volatile string Step = "start";
+        public static volatile int EffectId = -1;
+
+        static volatile int beats;
+        static volatile bool quitting, failed;
+        static volatile string problem;
+        static System.Threading.Thread ui;
+        static readonly Stopwatch age = new Stopwatch();
+        static readonly System.Threading.AutoResetEvent writeLog = new System.Threading.AutoResetEvent(false);
+        static readonly System.Threading.AutoResetEvent logDone = new System.Threading.AutoResetEvent(false);
+
+        static string LogPath
+        {
+            get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"QdOledSaver\saver.log"); }
+        }
+
+        public static void Start()
+        {
+            ui = System.Threading.Thread.CurrentThread;
+            age.Start();
+            Marshal.Prelink(typeof(Guard).GetMethod("TerminateProcess", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic));
+            // The log has its own thread, made in advance: if writing gets stuck too, the process still ends.
+            System.Threading.Thread log = new System.Threading.Thread(LogLoop);
+            log.IsBackground = true;
+            log.Start();
+            System.Threading.Thread watch = new System.Threading.Thread(Watch);
+            watch.IsBackground = true;
+            watch.Priority = System.Threading.ThreadPriority.AboveNormal;
+            watch.Start();
+        }
+
+        public static void Beat() { beats++; } // UI thread only
+
+        public static void Quit()
+        {
+            Step = "close";
+            quitting = true;
+            Application.Exit();
+        }
+
+        // An error in the saver: note the first one and close.
+        public static void Fail(Exception ex)
+        {
+            if (failed) return;
+            failed = true;
+            Write("error: " + ex);
+            Quit();
+        }
+
+        public static void EndProcess(uint code) { TerminateProcess(new IntPtr(-1) /*this process*/, code); }
+
+        // Counts its own checks instead of looking at the clock, so time spent asleep doesn't count as silence.
+        static void Watch()
+        {
+            int last = beats, silent = 0, closing = 0;
+            while (true)
+            {
+                System.Threading.Thread.Sleep(CheckMs);
+                if (beats != last) { last = beats; silent = 0; } else silent++;
+                if (quitting) closing++;
+                if (closing >= QuitChecks) problem = "stuck: did not close within 2 s";
+                else if (silent >= SilentChecks) problem = "stuck: no response for 5 s";
+                else continue;
+                writeLog.Set();
+                logDone.WaitOne(LogWaitMs);
+                EndProcess(2);
+            }
+        }
+
+        static void LogLoop()
+        {
+            writeLog.WaitOne();
+            Write(problem);
+            try { Write("stack:" + Environment.NewLine + UiStack()); } catch { }
+            logDone.Set();
+        }
+
+        // Obsolete because it can block; here that only costs the log thread its one second.
+#pragma warning disable 618
+        static string UiStack()
+        {
+            ui.Suspend();
+            return new StackTrace(ui, false).ToString();
+        }
+#pragma warning restore 618
+
+        static void Write(string what)
+        {
+            try
+            {
+                int id = EffectId;
+                string effect = id >= 0 && id < Settings.EffectNames.Length ? Settings.EffectNames[id] : "none";
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(LogPath));
+                System.IO.File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) +
+                    " | effect " + effect + " | ran " + (int)age.Elapsed.TotalSeconds + " s | step " + Step + " | " + what + Environment.NewLine);
+            }
+            catch { } // no log is better than no exit
         }
     }
 
@@ -437,7 +614,9 @@ namespace QdOledSaver
         float x, y, vx, vy;
         double hue, cachedHue = double.NaN;
         string timeText = "", dateText = "";
-        Bitmap cache;           // text pre-rendered once; per frame we only blit it (GDI+ text is slow)
+        // Text pre-rendered once; per frame we only blit it. A Dib and not a Bitmap: GDI+ DrawImage to the screen
+        // made the UI thread wait for the display about half of the time.
+        Dib cache;
         Rectangle lastRect, dirty;
 
         public ClockEffect(bool h24) { this.h24 = h24; }
@@ -472,9 +651,10 @@ namespace QdOledSaver
             if (cache == null || cache.Width != bw || cache.Height != bh)
             {
                 if (cache != null) cache.Dispose();
-                cache = new Bitmap(bw, bh, PixelFormat.Format32bppPArgb);
+                cache = new Dib(bw, bh);
             }
-            using (Graphics g = Graphics.FromImage(cache))
+            using (Bitmap view = new Bitmap(bw, bh, bw * 4, PixelFormat.Format32bppPArgb, cache.Bits)) // same pixels, no copy
+            using (Graphics g = Graphics.FromImage(view))
             using (SolidBrush tb = new SolidBrush(Hsv(hue, 0.55, Bright)))
             using (SolidBrush db = new SolidBrush(Hsv(hue + 30, 0.35, Bright * 0.6)))
             {
@@ -518,9 +698,7 @@ namespace QdOledSaver
             // even though the window isn't double-buffered.
             if (cache != null)
             {
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.DrawImageUnscaled(cache, lastRect.X, lastRect.Y);
-                g.CompositingMode = CompositingMode.SourceOver;
+                cache.Blit(g, lastRect.X, lastRect.Y, lastRect.Width, lastRect.Height);
                 g.ExcludeClip(lastRect);
             }
             g.FillRectangle(Brushes.Black, new Rectangle(0, 0, W, H));
@@ -865,17 +1043,19 @@ namespace QdOledSaver
             oldObj = SelectObject(memDC, hbmp);
         }
 
-        public void Blit(Graphics g, int dw, int dh)
+        public void Blit(Graphics g, int dw, int dh) { Blit(g, 0, 0, dw, dh); }
+
+        public void Blit(Graphics g, int x, int y, int dw, int dh)
         {
             GdiFlush();
             IntPtr hdc = g.GetHdc();
             try
             {
-                if (dw == Width && dh == Height) BitBlt(hdc, 0, 0, dw, dh, memDC, 0, 0, SRCCOPY);
+                if (dw == Width && dh == Height) BitBlt(hdc, x, y, dw, dh, memDC, 0, 0, SRCCOPY);
                 else
                 {
                     SetStretchBltMode(hdc, 3 /*COLORONCOLOR*/);
-                    StretchBlt(hdc, 0, 0, dw, dh, memDC, 0, 0, Width, Height, SRCCOPY);
+                    StretchBlt(hdc, x, y, dw, dh, memDC, 0, 0, Width, Height, SRCCOPY);
                 }
             }
             finally { g.ReleaseHdc(hdc); }
@@ -1038,7 +1218,11 @@ namespace QdOledSaver
                 SetEffect(cycleIndex + 1);
             }
 
-            if (effect.Update(dt))
+            if (!blackOnly) Guard.EffectId = effectId;
+            Guard.Step = "update";
+            bool redraw = effect.Update(dt);
+            Guard.Step = "wait";
+            if (redraw)
             {
                 Rectangle d = effect.Dirty;
                 if (d.IsEmpty) Invalidate(); else Invalidate(d); // repaint only what moved when possible
@@ -1047,8 +1231,10 @@ namespace QdOledSaver
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            Guard.Step = "draw";
             if (effect == null || !effect.CoversScreen) e.Graphics.FillRectangle(Brushes.Black, e.ClipRectangle);
             if (effect != null) effect.Draw(e.Graphics);
+            Guard.Step = "wait";
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
@@ -1057,12 +1243,13 @@ namespace QdOledSaver
         {
             base.OnMouseMove(e);
             if (preview || othersOn || escOnly) return; // othersOn: Program polls the cursor position instead
+            if (Program.Settling) { mouseSeen = false; return; }
             if (!mouseSeen) { mouseSeen = true; mouseStart = e.Location; return; }
-            if (Math.Abs(e.X - mouseStart.X) > 8 || Math.Abs(e.Y - mouseStart.Y) > 8) Application.Exit();
+            if (Math.Abs(e.X - mouseStart.X) > 8 || Math.Abs(e.Y - mouseStart.Y) > 8) Guard.Quit();
         }
 
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!preview && !escOnly) Application.Exit(); }
-        protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (!preview && !escOnly) Application.Exit(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (!preview && !escOnly && !Program.Settling) Guard.Quit(); }
+        protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (!preview && !escOnly && !Program.Settling) Guard.Quit(); }
 
         protected override void Dispose(bool disposing)
         {
@@ -1180,7 +1367,7 @@ namespace QdOledSaver
                                     "QD-OLED Saver", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
-                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, "/s");
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, "/s /now");
                 psi.UseShellExecute = false;
                 Process.Start(psi);
             };
@@ -1347,7 +1534,7 @@ namespace QdOledSaver
                 return;
             }
             if (SaverRunning()) return;
-            ProcessStartInfo psi = new ProcessStartInfo(ScrPath, "/s" + (oledOnly ? " /oled" : "") + (escOnly ? " /esc" : ""));
+            ProcessStartInfo psi = new ProcessStartInfo(ScrPath, "/s /now" + (oledOnly ? " /oled" : "") + (escOnly ? " /esc" : ""));
             psi.UseShellExecute = false; // ShellExecute on a .scr would force /S anyway, but keep it explicit
             Process.Start(psi);
         }
@@ -1388,24 +1575,44 @@ namespace QdOledSaver
             RefreshMenu();
         }
 
-        // Small cyan-to-magenta ring on black, drawn at the tray's icon size.
+        // Small cyan-to-magenta ring on black, drawn at the size it is shown.
+        static Bitmap DrawIcon(int size)
+        {
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                float pw = Math.Max(2f, size / 7f);
+                RectangleF r = new RectangleF(pw / 2f, pw / 2f, size - pw - 1, size - pw - 1);
+                using (SolidBrush fill = new SolidBrush(Color.Black)) g.FillEllipse(fill, r);
+                using (LinearGradientBrush grad = new LinearGradientBrush(new PointF(0, 0), new PointF(size, size),
+                           Color.FromArgb(0, 230, 255), Color.FromArgb(255, 40, 200)))
+                using (Pen p = new Pen(grad, pw)) g.DrawEllipse(p, r);
+                float d = Math.Max(2f, size / 6f);
+                using (SolidBrush star = new SolidBrush(Color.White)) g.FillEllipse(star, size * 0.55f - d / 2, size * 0.38f - d / 2, d, d);
+            }
+            return bmp;
+        }
+
+        // The icon file for the shortcuts: a header, one entry, then the picture as PNG.
+        public static void WriteIcon(string file)
+        {
+            System.IO.MemoryStream png = new System.IO.MemoryStream();
+            using (Bitmap b = DrawIcon(256)) b.Save(png, ImageFormat.Png);
+            using (System.IO.BinaryWriter w = new System.IO.BinaryWriter(System.IO.File.Create(file)))
+            {
+                foreach (short v in new short[] { 0, 1, 1, 0, 0, 1, 32 }) w.Write(v); // a size of 0 means 256
+                w.Write((int)png.Length);
+                w.Write(22);
+                w.Write(png.ToArray());
+            }
+        }
+
         static Icon MakeIcon(int size)
         {
-            using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            using (Bitmap bmp = DrawIcon(size))
             {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-                    float pw = Math.Max(2f, size / 7f);
-                    RectangleF r = new RectangleF(pw / 2f, pw / 2f, size - pw - 1, size - pw - 1);
-                    using (SolidBrush fill = new SolidBrush(Color.Black)) g.FillEllipse(fill, r);
-                    using (LinearGradientBrush grad = new LinearGradientBrush(new PointF(0, 0), new PointF(size, size),
-                               Color.FromArgb(0, 230, 255), Color.FromArgb(255, 40, 200)))
-                    using (Pen p = new Pen(grad, pw)) g.DrawEllipse(p, r);
-                    float d = Math.Max(2f, size / 6f);
-                    using (SolidBrush star = new SolidBrush(Color.White)) g.FillEllipse(star, size * 0.55f - d / 2, size * 0.38f - d / 2, d, d);
-                }
                 IntPtr h = bmp.GetHicon();
                 Icon ic = (Icon)Icon.FromHandle(h).Clone();
                 DestroyIcon(h);
