@@ -10,7 +10,7 @@ if ($current -like '*QdOledSaver.scr') {
 }
 Get-Process 'QdOledSaver.scr', 'QdOledSaver', 'QdOledSaverTray' -ErrorAction SilentlyContinue | Stop-Process -Force
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'QdOledSaverTray' -ErrorAction SilentlyContinue
-foreach ($name in 'QD-OLED Saver.lnk', 'QD-OLED Saver Settings.lnk') {
+foreach ($name in 'QD-OLED Saver.lnk', 'QD-OLED Saver Auto On-Off.lnk', 'QD-OLED Saver Settings.lnk') {
     Remove-Item -LiteralPath (Join-Path $ShortcutFolder $name) -ErrorAction SilentlyContinue
 }
 Start-Sleep -Milliseconds 500

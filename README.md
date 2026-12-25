@@ -34,12 +34,14 @@ Tray → **Start now (Esc to exit)** (all monitors) or **Start on OLED only (Esc
 ## Open it
 Double-click **QD-OLED Saver** in the `GitHub-Push` folder. Move the mouse or press any key to stop it. The first second is ignored, so a hand still moving after the double-click doesn't close it.
 **QD-OLED Saver Settings** in the same folder opens the settings.
-
-It does not start with the laptop and not after idle time, so the OLED is only protected when you start it, or when Windows turns the display off (see Tips). To let Windows start it after idle time as well:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 5
-```
 It closes by itself when the monitors change, the laptop goes to sleep, or the PC locks.
+
+## Start by itself after 5 idle minutes
+Double-click **QD-OLED Saver Auto On-Off** in the same folder. It turns the start after idle time on; double-click it again to turn it off. A message says which it is now.
+- It is off until you turn it on, and stays as you left it after a restart or an update. While it is off, the OLED is only protected when you start the saver or when Windows turns the display off (see Tips).
+- Windows does the counting, so nothing runs in the background. It doesn't start while a video player keeps the display on.
+- For another time, 10 minutes for example (this also turns it on): `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 10`
+- If Windows turns the display off sooner than that, you won't see the saver. Check the screen timeout under **Windows → System → Power**; it is separate for battery.
 
 ## If it gets stuck
 Drawing, mouse and keys run on one thread. A second thread watches it: when it is silent for 5 seconds, or the saver doesn't close within 2 seconds, the saver is ended by force.
@@ -84,13 +86,13 @@ Run these from this folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1        # -> dist\QdOledSaver.scr
-powershell -ExecutionPolicy Bypass -File .\install.ps1      # build, install, make the two shortcuts
+powershell -ExecutionPolicy Bypass -File .\install.ps1      # build, install, make the three shortcuts
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Minutes 3   # also start after 3 idle minutes
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1    # remove it and its settings
 ```
 
 `install.ps1` builds the saver, copies it to `%LOCALAPPDATA%\QdOledSaver\` (no admin rights needed) and makes the shortcuts. For another folder, add `-ShortcutFolder "C:\path\to\folder"`.
-Without `-Minutes` it turns off the idle start and the sign-in entry of earlier versions.
+Without `-Minutes` the start after idle time stays as it is; `-Minutes 0` turns it off. The sign-in entry of earlier versions is removed.
 
 ## Try it / change settings
 ```powershell
@@ -99,6 +101,7 @@ Without `-Minutes` it turns off the idle start and the sign-in entry of earlier 
 .\dist\QdOledSaver.scr /s /oled        # only the OLED, other monitors stay usable
 .\dist\QdOledSaver.scr /s /esc         # only Esc exits (add /oled for OLED only)
 .\dist\QdOledSaver.scr /s /now         # as the shortcut does: ignores the first second
+.\dist\QdOledSaver.scr /idle 5         # turn the start after 5 idle minutes on or off
 ```
 Note: in PowerShell, run the `.scr` directly as above. `Start-Process` on a `.scr` always forces `/S` and ignores other arguments.
 
@@ -112,7 +115,10 @@ Developer helper (renders a PNG without opening a window):
 ```
 
 ## Test
-These show the saver on your screens; leave mouse and keyboard alone. Freeze adds a test entry to `saver.log`.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tests\idle.ps1   # the on/off shortcut; puts your own setting back
+```
+The next two show the saver on your screens; leave mouse and keyboard alone. Freeze adds a test entry to `saver.log`.
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\hang.ps1 -Mode Freeze   # stops the UI thread on purpose: must be gone within 8 s
 powershell -ExecutionPolicy Bypass -File .\tests\hang.ps1 -Mode Stress   # every effect must keep answering and close on a key
@@ -130,4 +136,5 @@ build.ps1            compile to dist\QdOledSaver.scr
 install.ps1          install for the current user
 uninstall.ps1        remove
 tests\hang.ps1       checks that it cannot get stuck
+tests\idle.ps1       checks the on/off shortcut
 ```

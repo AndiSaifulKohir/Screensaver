@@ -72,6 +72,13 @@ namespace QdOledSaver
                 // Notification-area icon with a quick menu (settings, start now, on/off, idle time).
                 TrayApp.Run();
             }
+            else if (args.Length > 0 && args[0].ToLowerInvariant() == "/idle")
+            {
+                // The on/off shortcut: /idle [minutes] lets Windows start the saver after idle time, or stops that.
+                int minutes;
+                if (args.Length < 2 || !int.TryParse(args[1], out minutes) || minutes < 1) minutes = 5;
+                TrayApp.ToggleIdleStart(Math.Min(minutes, 240));
+            }
             else if (mode == "/s")
             {
                 // Extra flags: /oled = only the chosen monitor, others stay usable;
@@ -1482,8 +1489,24 @@ namespace QdOledSaver
             }
         }
 
+        // Turns the idle start on or off and says which, because the shortcut itself can't show it.
+        public static void ToggleIdleStart(int minutes)
+        {
+            bool on = !IsEnabled();
+            if (on) SetIdleMinutes(minutes);
+            SetEnabled(on);
+            bool done = IsEnabled() == on;
+            string text;
+            if (!done) text = "Windows didn't accept the change. The start after idle time is still " + (on ? "OFF." : "ON.");
+            else if (on) text = "Start after idle time is ON.\n\nThe screensaver starts after " + IdleMinutes() +
+                                (IdleMinutes() == 1 ? " minute" : " minutes") + " without mouse or keyboard. Open this shortcut again to turn it off.";
+            else text = "Start after idle time is OFF.\n\nThe screensaver only starts when you open it. Open this shortcut again to turn it on.";
+            MessageBox.Show(text, "QD-OLED Saver", MessageBoxButtons.OK, done ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
         static void RefreshMenu()
         {
+            if (icon == null) return; // changed by the shortcut, there is no menu
             enableItem.Checked = IsEnabled();
             bool oneMonitor = Settings.Load().Monitor != Settings.AllMonitors;
             oledItem.Enabled = oledEscItem.Enabled = oneMonitor; // "All monitors" chosen: nothing would stay on
